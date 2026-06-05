@@ -92,7 +92,7 @@ def classify_traffic(ml_score: float, sig_score: float, sig_reason: str) -> Tupl
     if ml_score >= 0.65 and sig_score >= 0.20:
         return "attack", h
 
-    # Suspicious tier — requires real signal (observed flows use benign via flow feed)
+    # Suspicious tier — not attack
     if h >= 0.48:
         return "suspicious", h
     if sig_score >= 0.30 and ml_score >= 0.20:

@@ -252,22 +252,6 @@ class DPIMonitor:
         except Exception as e:
             logger.debug("DPI alert create skipped: %s", e)
 
-        # Mirror into dashboard Alert Feed (main in-memory store).
-        try:
-            from .memory_service import get_memory_service
-
-            get_memory_service().ingest_external_alert(
-                source_ip=src_ip,
-                destination_ip=dst_ip,
-                classification="suspicious",
-                severity="medium",
-                confidence=0.82,
-                reason=f"DPI: {description}",
-                dedup_policy="flood",
-            )
-        except Exception as e:
-            logger.debug("DPI mirror to alert feed skipped: %s", e)
-
     def inspect(
         self,
         packet: Any,

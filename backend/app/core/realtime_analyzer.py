@@ -76,10 +76,6 @@ class RealTimeAnalyzer:
         self.dst_src_reset_at: Dict[str, datetime] = {}
         self.syn_src_counter: Dict[str, List[datetime]] = defaultdict(list)
         self._flood_alert_last_at: Dict[str, datetime] = {}
-        self._flow_observation_last_at: Dict[str, datetime] = {}
-        self._observation_emit_times: List[datetime] = []
-        self._flow_observation_cooldown_sec = 45.0
-        self._max_observations_per_minute = 50
         self.flow_lock = threading.Lock()
         self.counter_lock = threading.Lock()
         self.packet_counters: Dict[str, int] = {
@@ -138,8 +134,6 @@ class RealTimeAnalyzer:
         self.dst_src_reset_at.clear()
         self.syn_src_counter.clear()
         self._flood_alert_last_at.clear()
-        self._flow_observation_last_at.clear()
-        self._observation_emit_times.clear()
         self.port_scan_tracker.clear()
         self.failed_login_tracker.clear()
         self.dpi_monitor.reset()
@@ -449,67 +443,13 @@ class RealTimeAnalyzer:
             failed_logins=int(max(0, min(failed_logins, 30))),
             connection_rate=float(max(0, min(connection_rate, 10000.0))),
         )
-        alert = self.core_service.analyze(
+        self.core_service.analyze(
             sample,
             source_ip_override=flow.source_ip,
             destination_ip_override=flow.destination_ip,
         )
-        if alert is None:
-            self._emit_live_flow_observation(flow, flow_key, connection_rate)
         self._apply_signature_rules(flow)
         self.flow_last_detected_at[flow_key] = now
-
-    def _can_emit_flow_observation(self) -> bool:
-        """Global rate limit so busy SPAN links do not overwhelm the alert feed."""
-        now = datetime.now()
-        self._observation_emit_times = [
-            t for t in self._observation_emit_times
-            if (now - t).total_seconds() < 60.0
-        ]
-        if len(self._observation_emit_times) >= self._max_observations_per_minute:
-            return False
-        self._observation_emit_times.append(now)
-        return True
-
-    def _emit_live_flow_observation(
-        self,
-        flow: TrafficFlow,
-        flow_key: str,
-        connection_rate: float,
-    ) -> None:
-        """Surface captured flows in the Alert Feed as benign (informational), not suspicious."""
-        if flow.packets_sent < 2:
-            return
-
-        now = datetime.now()
-        last = self._flow_observation_last_at.get(flow_key)
-        if last and (now - last).total_seconds() < self._flow_observation_cooldown_sec:
-            return
-        if not self._can_emit_flow_observation():
-            return
-
-        self._flow_observation_last_at[flow_key] = now
-        proto = (
-            flow.protocol.value
-            if hasattr(flow.protocol, "value")
-            else str(flow.protocol)
-        )
-        reason = (
-            f"Observed flow (normal traffic): {proto} "
-            f"{flow.source_ip}:{flow.source_port} -> "
-            f"{flow.destination_ip}:{flow.destination_port}; "
-            f"{flow.packets_sent} pkts, {flow.bytes_sent} bytes, "
-            f"rate={connection_rate:.1f} conn/s"
-        )
-        self.core_service.ingest_external_alert(
-            source_ip=flow.source_ip,
-            destination_ip=flow.destination_ip,
-            classification="benign",
-            severity="low",
-            confidence=0.15,
-            reason=reason,
-            dedup_policy="flood",
-        )
 
     def _load_rules_cached(self) -> list[dict]:
         now = time.time()
@@ -878,14 +818,6 @@ class RealTimeAnalyzer:
         for flow_key in old_flows:
             del self.active_flows[flow_key]
             self.flow_last_detected_at.pop(flow_key, None)
-            self._flow_observation_last_at.pop(flow_key, None)
-
-        stale_obs = [
-            k for k, t in self._flow_observation_last_at.items()
-            if (current_time - t).total_seconds() > 600
-        ]
-        for k in stale_obs:
-            del self._flow_observation_last_at[k]
 
         stale_dst = [
             ip for ip, times in self.dst_packet_counter.items()
